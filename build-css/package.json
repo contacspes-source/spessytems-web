@@ -1,0 +1,12 @@
+{
+  "name": "spes-build-css",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Compila el CSS de Tailwind de la landing y páginas públicas (antes venía del CDN en el navegador).",
+  "scripts": {
+    "build": "tailwindcss -c tailwind.config.js -i input.css -o ../assets/site.css --minify"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}
