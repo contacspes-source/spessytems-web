@@ -1,0 +1,29 @@
+# Revisa que assets/site.css esté al día con las páginas.
+# Si alguien agrega una clase de Tailwind nueva en index.html (u otra página)
+# y olvida recompilar, esta revisión falla y lo avisa antes de publicar.
+name: css
+on:
+  push:
+    paths:
+      - 'index.html'
+      - 'pos.html'
+      - 'pos-demo.js'
+      - 'privacidad.html'
+      - 'terminos.html'
+      - 'build-css/**'
+      - 'assets/site.css'
+  workflow_dispatch:
+
+jobs:
+  css-al-dia:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Compilar Tailwind
+        working-directory: build-css
+        run: npm ci && npm run build
+      - name: Verificar que no cambió nada
+        run: git diff --exit-code assets/site.css || (echo "::error::assets/site.css está desactualizado. Corre 'npm run build' dentro de build-css/ y sube el resultado." && exit 1)
