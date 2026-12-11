@@ -172,6 +172,40 @@ function run(w) {
     else { fails++; console.log('✗ skeleton no se pintó') }
   } catch (e) { fails++; console.log('✗ skeleton — EXCEPCIÓN:', e.message) }
 
+  // Atajos (dic-2026): paleta "Ir a…" con Ctrl+K y tablero clicable.
+  try {
+    d.getElementById('app').classList.remove('hidden') // la paleta solo abre con el panel visible
+    const pal = d.getElementById('palette'), q = d.getElementById('palQ')
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+    if (pal.classList.contains('hidden')) { fails++; console.log('✗ paleta: Ctrl+K no la abrió') }
+    else console.log('✓ paleta: Ctrl+K la abre')
+    // Sin acentos y en desorden: "fruteria 12" debe encontrar "Frutería 12".
+    q.value = 'fruteria 12'; q.dispatchEvent(new w.Event('input'))
+    const first = (d.querySelector('#palList li.on strong') || {}).textContent
+    if (first === 'Frutería 12') console.log('✓ paleta: busca clientes sin acentos (' + first + ')')
+    else { fails++; console.log('✗ paleta: primer resultado inesperado: ' + first) }
+    q.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    if (pal.classList.contains('hidden') && w.location.hash === '#/cliente/b12') console.log('✓ paleta: Enter abre la ficha del cliente')
+    else { fails++; console.log('✗ paleta: Enter no navegó (' + w.location.hash + ')') }
+    // Sin texto muestra las secciones; Esc cierra.
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+    q.value = 'renov'; q.dispatchEvent(new w.Event('input'))
+    const sec = (d.querySelector('#palList li.on strong') || {}).textContent
+    q.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    if (sec === 'Renovaciones' && pal.classList.contains('hidden')) console.log('✓ paleta: encuentra secciones y Esc la cierra')
+    else { fails++; console.log('✗ paleta: secciones/Esc (' + sec + ')') }
+    // Tablero: un clic en "Tickets abiertos" o en un renglón lleva a su detalle.
+    w.eval(`ST.view='dashboard'; ST.param=null; render();`)
+    d.querySelector('#content .kpi[data-go="tickets"]').dispatchEvent(new w.Event('click'))
+    const h1 = w.location.hash
+    w.eval(`ST.view='dashboard'; ST.param=null; render();`)
+    const li = d.querySelector('#content li[data-ficha]')
+    li.dispatchEvent(new w.Event('click'))
+    const h2 = w.location.hash
+    if (h1 === '#/tickets' && h2 === '#/cliente/' + li.dataset.ficha) console.log('✓ tablero: KPI y renglones llevan a su detalle')
+    else { fails++; console.log('✗ tablero clicable: ' + h1 + ' / ' + h2) }
+  } catch (e) { fails++; console.log('✗ atajos — EXCEPCIÓN:', e.message) }
+
   // Ficha de cliente (Bloque B): mensajes enlazados + espejo del negocio.
   w.eval(`ST.view='cliente'; ST.clienteId='b0'; render();`)
   const fichaHtml = () => d.getElementById('content').innerHTML
