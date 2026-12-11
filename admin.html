@@ -59,6 +59,16 @@
   .bar{ flex:1; height:8px; background:var(--neutral-bg); border-radius:4px; overflow:hidden; }
   .bar>i{ display:block; height:100%; background:var(--text); border-radius:4px; }
   .swatch{ display:inline-block; width:16px; height:16px; border-radius:4px; border:1px solid var(--border); vertical-align:-3px; }
+  /* Atajos (dic-2026): paleta "Ir a…" (Ctrl+K) y tablero con renglones que llevan a su detalle */
+  .palette{ max-width:560px; padding:0; overflow:hidden; align-self:flex-start; margin-top:10vh; }
+  .palette input{ width:100%; border:0; border-bottom:1px solid var(--border); padding:16px 18px; font-size:15px; background:transparent; color:var(--text); outline:none; }
+  .palette ul{ list-style:none; margin:0; padding:6px; max-height:52vh; overflow-y:auto; }
+  .palette li{ display:flex; gap:10px; align-items:center; padding:9px 12px; border-radius:8px; cursor:pointer; }
+  .palette li .k{ font-size:11px; color:var(--muted); margin-left:auto; white-space:nowrap; }
+  .palette li.on{ background:var(--surface-2); }
+  .palette .empty{ padding:18px; text-align:center; color:var(--muted); }
+  kbd{ font:600 11px/1 var(--font); border:1px solid var(--border); border-bottom-width:2px; border-radius:5px; padding:2px 5px; color:var(--muted); }
+  .clk{ cursor:pointer; } .feed li.clk:hover, .kpi.clk:hover{ background:var(--surface-2); }
 </style>
 </head>
 <body>
@@ -94,6 +104,7 @@
       <button class="spes-iconbtn" id="menuBtn" aria-label="Menú">☰</button>
       <span class="vt" id="viewTitle">Dashboard</span>
       <span class="sp"></span>
+      <button class="btn ghost sm" id="paletteBtn" title="Ir a cualquier sección, cliente o ticket">Ir a… <kbd>Ctrl K</kbd></button>
       <span class="muted" id="who"></span>
       <button class="btn ghost sm" id="logout">Salir</button>
     </header>
@@ -109,6 +120,13 @@
 </div>
 
 <div id="modal" class="modal-overlay hidden"></div>
+
+<div id="palette" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Ir a…">
+  <div class="modal palette">
+    <input id="palQ" type="text" autocomplete="off" spellcheck="false" placeholder="Sección, cliente o ticket…  (Esc para cerrar)" aria-label="Buscar">
+    <ul id="palList" role="listbox"></ul>
+  </div>
+</div>
 
 <script src="/assets/vendor/supabase-js-2.45.0.js" integrity="sha384-dGnL7r9uccC9TdSdE05clTJ6esxMU42XBQ1/BWLzKQOBi7qR1aCMRIi0LzUmexIg" crossorigin="anonymous"></script>
 <script src="/spes-ui.js"></script>
@@ -298,6 +316,65 @@
   function go(view, param){ router.go(param?(view+'/'+param):view); }
   const sidebarCtl = SpesUI.initSidebar($('aside'), { collapseBtn:$('collapseBtn'), menuBtn:$('menuBtn'), backdrop:$('backdrop') });
 
+  // ===== PALETA "IR A…" (Ctrl+K o /) — dic-2026 =====
+  // Antes, llegar a un cliente eran 3 pasos: abrir el grupo CRM → Clientes →
+  // buscar → "Ver perfil". Con la paleta: Ctrl+K, escribir 3 letras, Enter.
+  // Busca en las secciones del menú, en los clientes y en los tickets abiertos,
+  // con los datos que el panel YA cargó (no consulta nada nuevo a Supabase).
+  const PAL = { items:[], shown:[], sel:0 };
+  // Quita acentos y pasa a minúsculas: "Frutería" y "fruteria" deben coincidir.
+  const norm = v => String(v==null?'':v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  function paletteItems(){
+    const out=[];
+    NAV_VISIBLE.forEach(g=>g.items.forEach(it=>out.push({ tipo:'Sección', txt:it.label, sub:g.group||'', hay:norm(it.label+' '+(g.group||'')), run:()=>go(it.id) })));
+    ST.NEGOCIOS.forEach(b=>{
+      const s=subOf(b);
+      out.push({ tipo:'Cliente', txt:b.business_name||'(sin nombre)', sub:[b.owner_nombre, b.ciudad, b.archivado?'archivado':(s&&s.estado)].filter(Boolean).join(' · '),
+        hay:norm([b.business_name,b.owner_nombre,b.owner_email,b.ciudad].join(' ')), run:()=>go('cliente',b.id) });
+    });
+    ST.TICKETS.filter(t=>!['resuelto','cerrado'].includes(t.estado)).forEach(t=>{
+      out.push({ tipo:'Ticket', txt:t.asunto||'(sin asunto)', sub:(t.business_id?nameOf(t.business_id)+' · ':'')+(t.estado||''),
+        hay:norm([t.asunto, t.business_id?nameOf(t.business_id):'', t.prioridad].join(' ')), run:()=>openTicket(t.id) });
+    });
+    return out;
+  }
+  function paletteFilter(q){
+    const words=norm(q).split(/\s+/).filter(Boolean);
+    if(!words.length) return PAL.items.filter(x=>x.tipo==='Sección');
+    return PAL.items.filter(x=>words.every(w=>x.hay.includes(w))).slice(0,30);
+  }
+  function paletteDraw(){
+    const ul=$('palList');
+    ul.innerHTML = PAL.shown.length
+      ? PAL.shown.map((x,i)=>'<li role="option" data-i="'+i+'" class="'+(i===PAL.sel?'on':'')+'"><span><strong>'+esc(x.txt)+'</strong>'+(x.sub?'<br><span class="muted" style="font-size:12px">'+esc(x.sub)+'</span>':'')+'</span><span class="k">'+esc(x.tipo)+'</span></li>').join('')
+      : '<li class="empty">Sin coincidencias.</li>';
+    const on=ul.querySelector('li.on'); if(on && on.scrollIntoView) on.scrollIntoView({ block:'nearest' });
+  }
+  function paletteOpen(){
+    if($('app').classList.contains('hidden')) return; // solo con el panel abierto
+    PAL.items=paletteItems(); PAL.sel=0;
+    const q=$('palQ'); q.value=''; PAL.shown=paletteFilter('');
+    $('palette').classList.remove('hidden'); paletteDraw(); q.focus();
+  }
+  function paletteClose(){ $('palette').classList.add('hidden'); }
+  function paletteRun(i){ const x=PAL.shown[i]; if(!x) return; paletteClose(); x.run(); }
+  $('palQ').addEventListener('input', e=>{ PAL.shown=paletteFilter(e.target.value); PAL.sel=0; paletteDraw(); });
+  $('palQ').addEventListener('keydown', e=>{
+    if(e.key==='ArrowDown'){ e.preventDefault(); PAL.sel=Math.min(PAL.sel+1, PAL.shown.length-1); paletteDraw(); }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); PAL.sel=Math.max(PAL.sel-1, 0); paletteDraw(); }
+    else if(e.key==='Enter'){ e.preventDefault(); paletteRun(PAL.sel); }
+    else if(e.key==='Escape'){ e.preventDefault(); paletteClose(); }
+  });
+  $('palList').addEventListener('click', e=>{ const li=e.target.closest('li[data-i]'); if(li) paletteRun(+li.dataset.i); });
+  $('palette').addEventListener('click', e=>{ if(e.target.id==='palette') paletteClose(); });
+  $('paletteBtn').addEventListener('click', paletteOpen);
+  document.addEventListener('keydown', e=>{
+    const k=(e.key||'').toLowerCase();
+    const enCampo=/^(input|textarea|select)$/i.test((e.target&&e.target.tagName)||'') || (e.target&&e.target.isContentEditable);
+    if((e.ctrlKey||e.metaKey) && k==='k'){ e.preventDefault(); $('palette').classList.contains('hidden') ? paletteOpen() : paletteClose(); }
+    else if(k==='/' && !enCampo && $('palette').classList.contains('hidden') && $('modal').classList.contains('hidden')){ e.preventDefault(); paletteOpen(); }
+  });
+
   // ===== BOOT =====
   // Acceso blindado (nov-2026): el panel NO se muestra hasta que el SERVIDOR
   // confirma que la cuenta está dada de alta en control.admins (is_admin()).
@@ -473,8 +550,8 @@
   }
   function actividadFeed(){
     const f=[];
-    ST.NEGOCIOS.forEach(b=>{ if(b.created_at) f.push({t:b.created_at,tipo:'registro',txt:'Nuevo registro · '+(b.business_name||'(sin nombre)')}); });
-    ST.PAGOS.forEach(p=>{ f.push({t:p.created_at,tipo:'pago',txt:'Pago '+money(p.monto)+' · '+nameOf(p.business_id)}); });
+    ST.NEGOCIOS.forEach(b=>{ if(b.created_at) f.push({t:b.created_at,tipo:'registro',ficha:b.id,txt:'Nuevo registro · '+(b.business_name||'(sin nombre)')}); });
+    ST.PAGOS.forEach(p=>{ f.push({t:p.created_at,tipo:'pago',ficha:p.business_id,txt:'Pago '+money(p.monto)+' · '+nameOf(p.business_id)}); });
     ST.LEADS.forEach(l=>{ f.push({t:l.created_at,tipo:'mensaje',txt:'Mensaje de '+(l.nombre||'—')+(l.negocio?' ('+l.negocio+')':'')}); });
     return f.filter(x=>x.t).sort((a,b)=>new Date(b.t)-new Date(a.t)).slice(0,12);
   }
@@ -488,30 +565,34 @@
     const ultPagos=ST.PAGOS.slice(0,6), ultReg=ST.NEGOCIOS.slice().reverse().slice(0,6), ultMsg=ST.LEADS.slice(0,6);
     c.innerHTML = `
       <div class="kpis">
-        <div class="kpi"><div class="n">${m.activas}</div><div class="l">Clientes activos</div></div>
-        <div class="kpi"><div class="n">${m.prueba}</div><div class="l">En prueba</div></div>
-        <div class="kpi"><div class="n danger">${m.susp}</div><div class="l">Suspendidos / vencidos</div></div>
-        <div class="kpi"><div class="n warn">${m.arch}</div><div class="l">Archivados</div></div>
+        <div class="kpi clk" data-go="clientes"><div class="n">${m.activas}</div><div class="l">Clientes activos</div></div>
+        <div class="kpi clk" data-go="clientes"><div class="n">${m.prueba}</div><div class="l">En prueba</div></div>
+        <div class="kpi clk" data-go="renovaciones"><div class="n danger">${m.susp}</div><div class="l">Suspendidos / vencidos</div></div>
+        <div class="kpi clk" data-go="clientes"><div class="n warn">${m.arch}</div><div class="l">Archivados</div></div>
       </div>
       <div class="kpis">
-        <div class="kpi"><div class="n">${money(m.mrr)}</div><div class="l">MRR (ingreso mensual)</div></div>
-        <div class="kpi"><div class="n">${money(m.arr)}</div><div class="l">ARR (anual)</div></div>
-        <div class="kpi"><div class="n">${m.nuevos}</div><div class="l">Nuevos (30 días)</div></div>
-        <div class="kpi"><div class="n warn">${renov.length}</div><div class="l">Renovaciones (≤14 d)</div></div>
+        <div class="kpi clk" data-go="an_ingresos"><div class="n">${money(m.mrr)}</div><div class="l">MRR (ingreso mensual)</div></div>
+        <div class="kpi clk" data-go="an_ingresos"><div class="n">${money(m.arr)}</div><div class="l">ARR (anual)</div></div>
+        <div class="kpi clk" data-go="clientes"><div class="n">${m.nuevos}</div><div class="l">Nuevos (30 días)</div></div>
+        <div class="kpi clk" data-go="renovaciones"><div class="n warn">${renov.length}</div><div class="l">Renovaciones (≤14 d)</div></div>
       </div>
       <div class="kpis">
         <div class="kpi soon"><div class="n">—</div><div class="l">Churn <span class="soontag">pronto</span></div></div>
-        <div class="kpi"><div class="n">${tAb}</div><div class="l">Tickets abiertos</div></div>
-        <div class="kpi"><div class="n danger">${tCrit}</div><div class="l">Incidencias críticas</div></div>
+        <div class="kpi clk" data-go="tickets"><div class="n">${tAb}</div><div class="l">Tickets abiertos</div></div>
+        <div class="kpi clk" data-go="tickets"><div class="n danger">${tCrit}</div><div class="l">Incidencias críticas</div></div>
         <div class="kpi soon"><div class="n">OK</div><div class="l">Infra / Sync <span class="soontag">pronto</span></div></div>
       </div>
       <div class="grid2">
-        <div class="panel"><h3>Actividad reciente</h3><ul class="feed">${feed.length?feed.map(x=>`<li><span class="dot d-${x.tipo}"></span><span>${esc(x.txt)}</span><time style="margin-left:auto">${fdatetime(x.t)}</time></li>`).join(''):'<li class="muted">Sin actividad aún.</li>'}</ul></div>
-        <div class="panel"><h3>Renovaciones próximas</h3><ul class="feed">${renov.length?renov.map(x=>`<li><span class="dot ${x.dl<=7?'d-mensaje':''}"></span><span>${esc(nameOf(x.s.business_id))}</span><time style="margin-left:auto">${x.dl} d</time></li>`).join(''):'<li class="muted">Nada por vencer pronto.</li>'}</ul></div>
-        <div class="panel"><h3>Últimos pagos</h3><ul class="feed">${ultPagos.length?ultPagos.map(p=>`<li><span class="dot d-pago"></span><span>${esc(nameOf(p.business_id))} · ${money(p.monto)}</span><time style="margin-left:auto">${fdate(p.created_at)}</time></li>`).join(''):'<li class="muted">Aún no hay pagos.</li>'}</ul></div>
-        <div class="panel"><h3>Últimos registros</h3><ul class="feed">${ultReg.length?ultReg.map(b=>`<li><span class="dot d-registro"></span><span>${esc(b.business_name||'(sin nombre)')}</span><time style="margin-left:auto">${fdate(b.created_at)}</time></li>`).join(''):'<li class="muted">Sin registros.</li>'}</ul></div>
-        <div class="panel" style="grid-column:1/-1"><h3>Últimos mensajes</h3><ul class="feed">${ultMsg.length?ultMsg.map(l=>`<li><span class="dot d-mensaje"></span><span>${esc(l.nombre||'—')} · ${esc(l.correo||'')}${l.mensaje?' — '+esc(String(l.mensaje).slice(0,60)):''}</span><time style="margin-left:auto">${fdate(l.created_at)}</time></li>`).join(''):'<li class="muted">Sin mensajes.</li>'}</ul></div>
+        <div class="panel"><h3>Actividad reciente</h3><ul class="feed">${feed.length?feed.map(x=>`<li class="clk" ${x.ficha?'data-ficha="'+esc(x.ficha)+'"':'data-go="mensajes"'}><span class="dot d-${x.tipo}"></span><span>${esc(x.txt)}</span><time style="margin-left:auto">${fdatetime(x.t)}</time></li>`).join(''):'<li class="muted">Sin actividad aún.</li>'}</ul></div>
+        <div class="panel"><h3>Renovaciones próximas</h3><ul class="feed">${renov.length?renov.map(x=>`<li class="clk" data-ficha="${esc(x.s.business_id)}"><span class="dot ${x.dl<=7?'d-mensaje':''}"></span><span>${esc(nameOf(x.s.business_id))}</span><time style="margin-left:auto">${x.dl} d</time></li>`).join(''):'<li class="muted">Nada por vencer pronto.</li>'}</ul></div>
+        <div class="panel"><h3>Últimos pagos</h3><ul class="feed">${ultPagos.length?ultPagos.map(p=>`<li class="clk" data-ficha="${esc(p.business_id)}"><span class="dot d-pago"></span><span>${esc(nameOf(p.business_id))} · ${money(p.monto)}</span><time style="margin-left:auto">${fdate(p.created_at)}</time></li>`).join(''):'<li class="muted">Aún no hay pagos.</li>'}</ul></div>
+        <div class="panel"><h3>Últimos registros</h3><ul class="feed">${ultReg.length?ultReg.map(b=>`<li class="clk" data-ficha="${esc(b.id)}"><span class="dot d-registro"></span><span>${esc(b.business_name||'(sin nombre)')}</span><time style="margin-left:auto">${fdate(b.created_at)}</time></li>`).join(''):'<li class="muted">Sin registros.</li>'}</ul></div>
+        <div class="panel" style="grid-column:1/-1"><h3>Últimos mensajes</h3><ul class="feed">${ultMsg.length?ultMsg.map(l=>`<li class="clk" data-go="mensajes"><span class="dot d-mensaje"></span><span>${esc(l.nombre||'—')} · ${esc(l.correo||'')}${l.mensaje?' — '+esc(String(l.mensaje).slice(0,60)):''}</span><time style="margin-left:auto">${fdate(l.created_at)}</time></li>`).join(''):'<li class="muted">Sin mensajes.</li>'}</ul></div>
       </div>`;
+    // Un clic en un número o renglón lleva directo a su detalle (antes había que
+    // ir al menú, abrir la sección y buscar a mano).
+    c.querySelectorAll('[data-ficha]').forEach(el=>el.addEventListener('click',()=>go('cliente',el.dataset.ficha)));
+    c.querySelectorAll('[data-go]').forEach(el=>el.addEventListener('click',()=>go(el.dataset.go)));
   }
 
   // ===== CLIENTES =====
